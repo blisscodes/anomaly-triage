@@ -1,0 +1,12 @@
+.venv/
+data/
+*.csv
+*.parquet
+*.pkl
+*.joblib
+.env
+__pycache__/
+.ipynb_checkpoints/
+cache/
+models/
+docs/decision_log.md
