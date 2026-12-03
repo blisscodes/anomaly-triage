@@ -107,3 +107,64 @@ def plot_hist_grid(df: pd.DataFrame, cols, bins: int = 50):
     ax = df[list(cols)].hist(bins=bins, figsize=(12, 8))
     plt.tight_layout()
     return ax
+
+
+
+# ---- stage 3 additions ----
+NUM_FEATURES = ["amt", "log_amt", "distance_km", "hour", "dow", "amt_vs_card_mean", "city_pop"]
+CAT_FEATURES = ["category"]
+FEATURE_COLS = NUM_FEATURES + CAT_FEATURES   # model inputs: no label, no raw lat/long, no IDs
+HOME_COLS = ["lat", "long"]                  # home location: used only for distance_km, never plotted
+
+
+def make_toy_geo(n_days: int = 60, per_day: int = 300, seed: int = SEED) -> pd.DataFrame:
+    """make_toy_transactions plus lat/long/merch_lat/merch_long/city_pop, for stage 3 checks."""
+    df = make_toy_transactions(n_days, per_day, seed)
+    rng = np.random.default_rng(seed + 1)
+    n = len(df)
+    df["lat"] = rng.uniform(30, 45, n)
+    df["long"] = rng.uniform(-120, -75, n)
+    df["merch_lat"] = df["lat"] + rng.normal(0, 0.3, n)
+    df["merch_long"] = df["long"] + rng.normal(0, 0.3, n)
+    df["city_pop"] = rng.integers(500, 2_000_000, n)
+    return df
+
+
+def _no_home(cols):
+    bad = set(cols) & set(HOME_COLS)
+    if bad:
+        raise ValueError(f"home location is never plotted: {sorted(bad)}")
+
+
+def corr_summary(m: pd.DataFrame, name: str, thr: float = 0.8) -> dict:
+    """One comparison-table row from a correlation matrix (off-diagonal pairs only)."""
+    vals = m.abs().values[np.triu_indices(len(m), 1)]
+    return {"method": name, "max_abs_r": round(float(vals.max()), 3), f"pairs_gt_{thr}": int((vals > thr).sum())}
+
+
+def plot_scatter(df: pd.DataFrame, x: str, y: str, alpha: float = 0.1):
+    """Book Fig 2-12 idea: low alpha shows density. Refuses home lat/long."""
+    _no_home([x, y])
+    fig, ax = plt.subplots(figsize=(7, 5))
+    ax.scatter(df[x], df[y], s=4, alpha=alpha)
+    ax.set_xlabel(x); ax.set_ylabel(y); ax.grid(True)
+    return fig
+
+
+def plot_scatter_matrix(df: pd.DataFrame, cols):
+    """Book Fig 2-14: scatter matrix of a few columns. Refuses home lat/long."""
+    from pandas.plotting import scatter_matrix
+    _no_home(cols)
+    return scatter_matrix(df[list(cols)], figsize=(10, 7), alpha=0.1)
+
+
+def plot_corr_grid(mats: dict):
+    """One figure, one heatmap subplot per option (name -> correlation matrix)."""
+    fig, axes = plt.subplots(1, len(mats), figsize=(5.5 * len(mats), 5), squeeze=False)
+    for ax, (name, m) in zip(axes[0], mats.items()):
+        im = ax.imshow(m.values, vmin=-1, vmax=1, cmap="coolwarm")
+        ax.set_xticks(range(len(m))); ax.set_xticklabels(m.columns, rotation=90, fontsize=8)
+        ax.set_yticks(range(len(m))); ax.set_yticklabels(m.index, fontsize=8)
+        ax.set_title(name, fontsize=9)
+    fig.colorbar(im, ax=axes[0].tolist(), shrink=0.8)
+    return fig

@@ -112,3 +112,8 @@ def capacity_fit(daily, n_levels=N_LEVELS):
         }
 
     return pd.DataFrame.from_dict(rows, orient="index").rename_axis("n")
+
+
+def spike_days(daily, mult=2.0):
+    # CONCEPT: "spike day" = unusually high volume (Dec). Defined from volume only, on train, before any test look.
+    return daily["n_txn"] > mult * daily["n_txn"].median()
