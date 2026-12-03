@@ -111,7 +111,7 @@ def plot_hist_grid(df: pd.DataFrame, cols, bins: int = 50):
 
 
 # ---- stage 3 additions ----
-NUM_FEATURES = ["amt", "log_amt", "distance_km", "hour", "dow", "amt_vs_card_mean", "city_pop"]
+NUM_FEATURES = ["amt", "log_amt", "distance_km", "hour", "dow", "amt_vs_card_mean"]
 CAT_FEATURES = ["category"]
 FEATURE_COLS = NUM_FEATURES + CAT_FEATURES   # model inputs: no label, no raw lat/long, no IDs
 HOME_COLS = ["lat", "long"]                  # home location: used only for distance_km, never plotted
