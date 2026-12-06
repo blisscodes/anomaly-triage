@@ -168,3 +168,45 @@ def plot_corr_grid(mats: dict):
         ax.set_title(name, fontsize=9)
     fig.colorbar(im, ax=axes[0].tolist(), shrink=0.8)
     return fig
+
+# ---- stage 4 additions ----
+HEAVY_COLS = ["amt", "amt_vs_card_mean"]      # right-skewed numeric inputs: the columns the scaling options differ on
+NUM_OPTIONS = ("standardize", "log1p", "clip")
+CLIP_Q = (0.001, 0.999)                       # QuantileClipper default: learned on train only
+
+
+def make_toy_features(n: int = 2000, seed: int = SEED) -> pd.DataFrame:
+    """Toy X with the FEATURE_COLS names (3 NaN in category, 2 in distance_km), for stage 4 checks."""
+    rng = np.random.default_rng(seed)
+    amt = rng.lognormal(3.5, 1.0, n).round(2)
+    X = pd.DataFrame({
+        "amt": amt, "log_amt": np.log1p(amt),
+        "distance_km": rng.uniform(0, 148, n),
+        "hour": rng.integers(0, 24, n), "dow": rng.integers(0, 7, n),
+        "amt_vs_card_mean": rng.lognormal(0, 1.2, n),
+        "category": rng.choice(["grocery", "travel", "gas", "online", "food"], n),
+    })
+    X.loc[X.index[:3], "category"] = None
+    X.loc[X.index[3:5], "distance_km"] = np.nan
+    return X[FEATURE_COLS]
+
+
+def tail_row(Z: pd.DataFrame, name: str, thr: float = 5.0) -> dict:
+    """One comparison-table row from a scaled numeric frame. Label-free tail statistics."""
+    z = Z.abs()
+    return {"option": name,
+            "max_abs_skew": round(float(Z.skew().abs().max()), 2),
+            "max_abs_z": round(float(z.values.max()), 1),
+            f"share_abs_z_gt_{thr:g}": round(float((z > thr).values.mean()), 5)}
+
+
+def plot_tail_grid(frames: dict, col: str, bins: int = 60):
+    """One figure, one histogram subplot per option (name -> scaled frame) for one column."""
+    fig, axes = plt.subplots(1, len(frames), figsize=(4.5 * len(frames), 3.5), squeeze=False)
+    for ax, (name, Z) in zip(axes[0], frames.items()):
+        ax.hist(Z[col], bins=bins)
+        ax.set_title(f"{name}: {col}", fontsize=9)
+    fig.tight_layout()
+    return fig
+
+    
