@@ -209,4 +209,59 @@ def plot_tail_grid(frames: dict, col: str, bins: int = 60):
     fig.tight_layout()
     return fig
 
-    
+# ---- stage 5 additions ----
+SPIKE_THRESHOLD = 4514                       # frozen 2026-12-04: 2 x train median daily volume
+DROP_DUP = ("log_amt",)                      # equals scaled amt under log1p: option to drop for covariance models
+IF_PARAMS = {"n_estimators": 100, "max_samples": 256}
+N_BOOT = 1000                                # day-bootstrap resamples
+SEEDS = (42, 43, 44)                         # seed-spread check for stochastic models
+TUNE_METRIC = "p_at_n"                       # tuning criterion on validation, at N = N_ALERTS
+
+
+def cached(name: str, fn, *args, **kw):
+    """Pickle fn(*args) under cache/ (git-ignored). Delete the file to recompute."""
+    import joblib
+    path = Path("cache") / f"{name}.joblib"
+    path.parent.mkdir(exist_ok=True)
+    if path.exists():
+        return joblib.load(path)
+    out = fn(*args, **kw)
+    joblib.dump(out, path)
+    return out
+
+
+def make_toy_scores(n_days: int = 30, per_day: int = 200, pos_per_day: int = 4, seed: int = SEED) -> pd.DataFrame:
+    """Toy day/y/score frame for metric checks. Day 0 has no positives.
+    'good' ranks every positive above every negative, 'bad' is the reverse, 'rand' is noise."""
+    rng = np.random.default_rng(seed)
+    n = n_days * per_day
+    y = np.zeros(n, dtype=int)
+    for d in range(1, n_days):
+        y[d * per_day + rng.choice(per_day, pos_per_day, replace=False)] = 1
+    good = y + rng.random(n) * 0.5
+    return pd.DataFrame({"day": pd.date_range("2020-01-01", periods=n_days).repeat(per_day),
+                         "y": y, "good": good, "bad": -good, "rand": rng.random(n)})
+
+
+def metric_row(name: str, summ: pd.DataFrame) -> dict:
+    """One comparison-table row from a summarize_metrics frame (index = N)."""
+    row = {"option": name}
+    for n in summ.index:
+        row[f"P@{n}"] = round(float(summ.loc[n, "p_at_n"]), 4)
+    for n in summ.index:
+        row[f"R@{n}"] = round(float(summ.loc[n, "recall_at_n"]), 4)
+    row[f"lift@{N_ALERTS}"] = round(float(summ.loc[N_ALERTS, "lift"]), 2)
+    row["pr_auc"] = round(float(summ["pr_auc"].iloc[0]), 4)
+    row["share_no_pos"] = round(float(summ["share_days_no_pos"].iloc[0]), 4)
+    return row
+
+
+def plot_metric_bars(table: pd.DataFrame, metrics=("P@50", "R@50", "pr_auc")):
+    """One figure, one subplot per metric: a bar per option."""
+    fig, axes = plt.subplots(1, len(metrics), figsize=(4.2 * len(metrics), 3.4), squeeze=False)
+    for ax, m in zip(axes[0], metrics):
+        ax.bar(table["option"], table[m])
+        ax.set_title(m, fontsize=9)
+        ax.tick_params(axis="x", rotation=60, labelsize=8)
+    fig.tight_layout()
+    return fig

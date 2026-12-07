@@ -5,12 +5,14 @@ import sys
 import numpy as np
 import pandas as pd
 
-from provided import (CLIP_Q, DAY_COL, FEATURE_COLS, GAP_DAYS, LABEL_COL, NUM_FEATURES, NUM_OPTIONS, SEED, TS_COL,
-                      make_toy_features, make_toy_geo, make_toy_transactions)
+from provided import (CLIP_Q, DAY_COL, FEATURE_COLS, GAP_DAYS, LABEL_COL, NUM_FEATURES, NUM_OPTIONS, SEED, TS_COL, DROP_DUP, 
+                      make_toy_scores, make_toy_features, make_toy_geo, make_toy_transactions)
 
 D = importlib.import_module("practice.data_solution" if "--solution" in sys.argv else "data")
 F = importlib.import_module("practice.features_solution" if "--solution" in sys.argv else "features")
 P = importlib.import_module("practice.prep_solution" if "--solution" in sys.argv else "prep")
+E = importlib.import_module("practice.metrics_solution" if "--solution" in sys.argv else "metrics")
+M = importlib.import_module("practice.scorers_solution" if "--solution" in sys.argv else "scorers")
 
 def check_quick_look():
     df = make_toy_transactions(seed=SEED)
@@ -89,6 +91,7 @@ def check_spike_days():
     assert list(s.index) == list(daily.index) and s.dtype == bool
     assert s.sum() == 2 and s.iloc[-2:].all()
     assert D.spike_days(daily, 4.0).sum() == 0
+    assert D.spike_days(daily, 2.0, threshold=250).sum() == 1          # frozen threshold wins; 250 > 250 is False
 
 
 def check_explore_sample():
@@ -207,6 +210,123 @@ def check_to_frame():
     Z = P.to_frame(pre, X.iloc[10:20])
     assert isinstance(Z, pd.DataFrame) and Z.index.equals(X.index[10:20])
     assert list(Z.columns) == list(pre.get_feature_names_out()) and not Z.isna().any().any()
+
+def _toy_Z(n=2000):
+    X = make_toy_features(n=n, seed=SEED)
+    return P.to_frame(P.build_preprocessor("log1p").fit(X), X)
+
+
+def _planted():
+    Z = _toy_Z()
+    Z.iloc[0] = 10.0                                                   # row 0 is an obvious outlier
+    return Z
+
+
+def _rank0(s):
+    return int(s.rank(ascending=False).iloc[0])
+
+
+def _per_day(t, col, levels=(25, 50)):
+    return E.per_day_metrics(pd.Series(t[col]), t["y"], t["day"], levels)
+
+
+def check_rank_in_day():
+    t = make_toy_scores(seed=SEED)
+    r = E.rank_in_day(pd.Series(t["good"]), t["day"])
+    g = r.groupby(t["day"])
+    assert r.index.equals(t.index) and (g.min() == 1).all() and (g.max() == 200).all() and (g.nunique() == 200).all()
+    assert (r[t["y"] == 1] <= 4).all()
+
+
+def check_per_day_metrics():
+    t = make_toy_scores(seed=SEED)
+    g = _per_day(t, "good")
+    assert len(g) == 30 and g.index.name == "day"
+    assert {"n_txn", "n_pos", "p_at_25", "recall_at_25", "p_at_50", "recall_at_50", "ap"} <= set(g.columns)
+    has = g[g["n_pos"] > 0]
+    assert len(has) == 29 and np.allclose(has["p_at_25"], 0.16) and np.allclose(has["recall_at_25"], 1)
+    assert np.allclose(has["ap"], 1)
+    assert g["n_pos"].iloc[0] == 0 and np.isnan(g["recall_at_25"].iloc[0]) and np.isnan(g["ap"].iloc[0])
+    b = _per_day(t, "bad")
+    assert (b.loc[b["n_pos"] > 0, "p_at_50"] == 0).all()
+    tiny = E.per_day_metrics(pd.Series([5., 4, 3, 2, 1]), [1, 0, 1, 0, 0], pd.Series(["a"] * 5), (2,))
+    assert abs(tiny["p_at_2"].iloc[0] - 0.5) < 1e-9 and abs(tiny["recall_at_2"].iloc[0] - 0.5) < 1e-9
+    assert abs(tiny["ap"].iloc[0] - 5 / 6) < 1e-9
+
+
+def check_summarize_metrics():
+    t = make_toy_scores(seed=SEED)
+    s = E.summarize_metrics(_per_day(t, "good"), (25, 50))
+    assert list(s.index) == [25, 50] and (s["n_days_used"] == 29).all()
+    assert abs(s.loc[25, "p_at_n"] - 0.16) < 1e-9 and abs(s.loc[50, "p_at_n"] - 0.08) < 1e-9
+    assert abs(s.loc[25, "recall_at_n"] - 1) < 1e-9 and abs(s.loc[25, "lift"] - 8.0) < 1e-6
+    assert abs(s.loc[25, "pr_auc"] - 1) < 1e-9 and abs(s.loc[50, "share_days_no_pos"] - 1 / 30) < 1e-9
+    assert 0.3 < E.summarize_metrics(_per_day(t, "rand"), (25, 50)).loc[25, "lift"] < 2.5
+    assert E.summarize_metrics(_per_day(t, "bad"), (25, 50)).loc[50, "recall_at_n"] == 0
+
+
+def check_bootstrap_days():
+    t = make_toy_scores(seed=SEED)
+    m, lo, hi = E.bootstrap_days(_per_day(t, "good"), "p_at_25", 200, SEED)
+    assert abs(m - 0.16) < 1e-9 and lo - 1e-9 <= m <= hi + 1e-9
+    r = _per_day(t, "rand")
+    a = E.bootstrap_days(r, "p_at_25", 200, SEED)
+    assert a == E.bootstrap_days(r, "p_at_25", 200, SEED) and a[2] > a[1]
+
+
+def check_baselines():
+    X = make_toy_features(seed=SEED)
+    before = X.copy()
+    a = E.amount_baseline(X)
+    assert a.equals(X["amt"]) and a.index.equals(X.index) and X.equals(before)
+    r = E.random_baseline(X.index, SEED)
+    assert r.index.equals(X.index) and r.between(0, 1).all() and (r == E.random_baseline(X.index, SEED)).all()
+    assert not (r == E.random_baseline(X.index, SEED + 1)).all()
+
+
+def check_select_inputs():
+    Z = _toy_Z()
+    out = M.select_inputs(Z, DROP_DUP)
+    assert list(out.columns) == [c for c in Z.columns if c not in DROP_DUP] and list(M.select_inputs(Z).columns) == list(Z.columns)
+    try:
+        M.select_inputs(Z, ("nope",))
+    except KeyError:
+        pass
+    else:
+        raise AssertionError("missing column not caught")
+
+
+def check_iforest():
+    Z = _planted()
+    s = M.score_iforest(M.fit_iforest(Z, SEED), Z)
+    assert isinstance(s, pd.Series) and s.index.equals(Z.index) and np.isfinite(s).all() and _rank0(s) <= 5
+    assert np.allclose(s, M.score_iforest(M.fit_iforest(Z, SEED), Z))
+    assert not np.allclose(s, M.score_iforest(M.fit_iforest(Z, SEED + 1), Z))
+
+
+def check_mahalanobis():
+    Z = _planted()
+    m = M.fit_mahalanobis(Z)
+    s = M.score_mahalanobis(m, Z)
+    assert m["mean"].shape == (Z.shape[1],) and m["precision"].shape == (Z.shape[1],) * 2
+    assert s.index.equals(Z.index) and (s >= -1e-9).all() and _rank0(s) <= 5
+    d = Z.assign(dup=Z["amt"])                                         # duplicate column must not break the inverse
+    assert np.isfinite(M.score_mahalanobis(M.fit_mahalanobis(d), d)).all()
+
+
+def check_pca():
+    Z = _planted()
+    s5 = M.score_pca(M.fit_pca(Z, 5, SEED), Z)
+    s10 = M.score_pca(M.fit_pca(Z, 10, SEED), Z)
+    assert s5.index.equals(Z.index) and (s5 >= 0).all() and _rank0(s5) <= 5 and s10.mean() < s5.mean()
+
+
+def check_grid_search():
+    t = make_toy_scores(seed=SEED)
+    Z = _toy_Z(n=len(t))
+    r = M.grid_search(M.fit_pca, M.score_pca, {"n_components": [2, 5, 8]}, Z, Z, t["y"], t["day"], 50)
+    assert len(r) == 3 and {"n_components", "p_at_n", "recall_at_n", "lift", "pr_auc"} <= set(r.columns)
+    assert r["p_at_n"].is_monotonic_decreasing and set(r["n_components"]) == {2, 5, 8}
 
 
 if __name__ == "__main__":
